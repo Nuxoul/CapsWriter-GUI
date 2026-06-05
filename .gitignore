@@ -1,0 +1,5 @@
+/target/
+*.pdb
+*.log
+*.settings
+CapsWriter-GUI.exe
