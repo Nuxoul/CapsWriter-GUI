@@ -268,6 +268,75 @@ impl CapsWriterGui {
         }
     }
 
+    fn toggle_server_process(&mut self) {
+        if self.server.is_running() {
+            self.stop_server_process(true);
+            return;
+        }
+
+        if !self.root_ready() {
+            self.push_log(
+                "服务端",
+                format!(
+                    "根目录文件不完整：缺少 {}",
+                    root_missing(&self.root).join(", ")
+                ),
+                LogKind::Error,
+            );
+            return;
+        }
+
+        if self.service_port_open() {
+            self.server_ready = true;
+            self.push_log(
+                "服务端",
+                format!(
+                    "检测到 {}:{} 已有服务端监听，未重复启动",
+                    self.config.client.addr, self.config.client.port
+                ),
+                LogKind::Info,
+            );
+            return;
+        }
+
+        self.server_ready = false;
+        self.start_server();
+    }
+
+    fn toggle_client_process(&mut self) {
+        if self.client.is_running() {
+            self.stop_client_process(true);
+            return;
+        }
+
+        if !self.root_ready() {
+            self.push_log(
+                "客户端",
+                format!(
+                    "根目录文件不完整：缺少 {}",
+                    root_missing(&self.root).join(", ")
+                ),
+                LogKind::Error,
+            );
+            return;
+        }
+
+        if self.server.is_running() && !self.server_ready {
+            self.queue_client_start_wait();
+            return;
+        }
+
+        if !self.server.is_running() && !self.service_port_open() {
+            self.push_log(
+                "客户端",
+                "服务端未运行，将直接启动客户端；如连接失败，请先启动服务端".to_owned(),
+                LogKind::Info,
+            );
+        }
+
+        self.start_client();
+    }
+
     fn queue_client_start_wait(&mut self) {
         self.pending_client_start = Some(Instant::now() + SERVER_READY_TIMEOUT);
         self.push_log(
@@ -340,10 +409,27 @@ impl CapsWriterGui {
         }
     }
 
-    fn stop_all(&mut self) {
+    fn stop_client_process(&mut self, log_if_idle: bool) {
         if let Some(event) = self.client.stop() {
             self.push_event(event);
+        } else if log_if_idle {
+            self.push_log("客户端", "客户端未运行".to_owned(), LogKind::Info);
         }
+        self.pending_client_start = None;
+    }
+
+    fn stop_server_process(&mut self, log_if_idle: bool) {
+        if let Some(event) = self.server.stop() {
+            self.push_event(event);
+        } else if log_if_idle {
+            self.push_log("服务端", "服务端未运行".to_owned(), LogKind::Info);
+        }
+        self.pending_client_start = None;
+        self.server_ready = false;
+    }
+
+    fn stop_all(&mut self) {
+        self.stop_client_process(false);
 
         let mut events = Vec::new();
         for job in &mut self.file_jobs {
@@ -355,9 +441,7 @@ impl CapsWriterGui {
             self.push_event(event);
         }
 
-        if let Some(event) = self.server.stop() {
-            self.push_event(event);
-        }
+        self.stop_server_process(false);
         self.pending_client_start = None;
         self.pending_jobs.clear();
         self.server_ready = false;
@@ -814,6 +898,8 @@ impl CapsWriterGui {
                         ("识别运行中", egui::Color32::from_rgb(80, 210, 142))
                     } else if self.server.is_running() {
                         ("服务端运行中", egui::Color32::from_rgb(235, 184, 92))
+                    } else if self.client.is_running() {
+                        ("客户端运行中", egui::Color32::from_rgb(90, 170, 240))
                     } else {
                         ("未运行", egui::Color32::from_rgb(238, 108, 108))
                     };
@@ -867,6 +953,30 @@ impl CapsWriterGui {
                     .clicked()
                 {
                     self.stop_all();
+                }
+            });
+            ui.horizontal(|ui| {
+                let client_label = if self.client.is_running() {
+                    "关闭客户端"
+                } else {
+                    "启动客户端"
+                };
+                let server_label = if self.server.is_running() {
+                    "关闭服务端"
+                } else {
+                    "启动服务端"
+                };
+                if ui
+                    .add_sized([116.0, 28.0], egui::Button::new(client_label))
+                    .clicked()
+                {
+                    self.toggle_client_process();
+                }
+                if ui
+                    .add_sized([116.0, 28.0], egui::Button::new(server_label))
+                    .clicked()
+                {
+                    self.toggle_server_process();
                 }
             });
             if ui
