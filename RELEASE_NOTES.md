@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.2.0
+
+### 修复与改进
+
+- 新增系统托盘，支持左键托盘图标恢复主窗口。
+- 新增托盘右键菜单，可显示主窗口或完全退出程序。
+- 修复窗口隐藏后托盘命令无法被处理的问题。
+- 修复关闭按钮、最小化和“立即隐藏到系统托盘”的行为冲突。
+- 静默启动及关闭窗口时可按设置隐藏到系统托盘，识别服务继续运行。
+
 ## v0.1.0
 
 CapsWriter GUI 是 [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter-Offline/) 的 Rust + egui 图形界面封装，用于给原版离线语音输入工具补充桌面 GUI。
@@ -11,7 +21,7 @@ CapsWriter GUI 是 [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter
 - 支持通过 UI 编辑客户端、服务端、热词、规则和高级文本配置。
 - 支持键盘、鼠标侧键、组合键热键编辑。
 - 录音时显示屏幕底部胶囊 UI，并展示音频波形反馈。
-- 支持开机自启、静默启动、启动后自动开启服务、关闭程序时最小化到后台。
+- 支持开机自启、静默启动、启动后自动开启服务、关闭窗口时隐藏到系统托盘。
 - 打包后的单文件 `CapsWriter-GUI.exe` 可直接放到 CapsWriter-Offline 根目录运行。
 
 ### 使用说明

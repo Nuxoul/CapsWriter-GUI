@@ -11,7 +11,7 @@ CapsWriter GUI 是 [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter
 - 可视化配置界面，不需要直接编辑 Python 配置文件。
 - 支持编辑语音热键，包括键盘、鼠标侧键和组合键。
 - 录音时显示屏幕底部胶囊 UI，带音频波形反馈。
-- 支持开机自启、静默启动、启动后自动开启服务、关闭时最小化到后台。
+- 支持开机自启、静默启动、启动后自动开启服务、关闭窗口时隐藏到系统托盘。
 - 生成的 exe 使用 CapsWriter-Offline 自带图标，并带管理员权限 manifest。
 
 ## 如何使用

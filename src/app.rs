@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,10 +21,12 @@ use crate::overlay::{self, OverlaySnapshot};
 use crate::process::{LogEvent, LogKind, LogLine, ManagedProcess};
 use crate::settings::GuiSettings;
 use crate::theme;
+use crate::tray::{TrayCommand, TrayController};
 use crate::util::{
     decode_bytes, detect_root, format_duration, open_in_explorer, open_in_notepad, root_missing,
     short_path,
 };
+use crate::window_state;
 
 const MAX_LOG_LINES: usize = 900;
 const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(150);
@@ -113,6 +116,8 @@ pub(crate) struct CapsWriterGui {
     audio_meter: AudioMeter,
     client_connection_log_window: Instant,
     client_connection_log_count: usize,
+    tray: Option<TrayController>,
+    exit_requested: Arc<AtomicBool>,
 }
 
 impl CapsWriterGui {
@@ -135,6 +140,11 @@ impl CapsWriterGui {
         let overlay = Arc::new(Mutex::new(OverlaySnapshot::default()));
         let config = StructuredConfig::load(&root);
         let hotkey_monitor = HotkeyMonitor::new(&config.client.shortcuts);
+        let exit_requested = Arc::new(AtomicBool::new(false));
+        let (tray, tray_error) = match TrayController::new(cc, exit_requested.clone()) {
+            Ok(tray) => (Some(tray), None),
+            Err(err) => (None, Some(err)),
+        };
         let mut app = Self {
             root: root.clone(),
             tab: Tab::Run,
@@ -174,6 +184,8 @@ impl CapsWriterGui {
             audio_meter,
             client_connection_log_window: Instant::now(),
             client_connection_log_count: 0,
+            tray,
+            exit_requested,
         };
 
         overlay::start_overlay_thread(overlay);
@@ -189,6 +201,15 @@ impl CapsWriterGui {
             LogKind::Info,
         );
         app.push_log("音频", app.audio_meter.status.clone(), LogKind::Info);
+        if let Some(err) = tray_error {
+            app.push_log("系统托盘", err, LogKind::Error);
+        } else {
+            app.push_log(
+                "系统托盘",
+                "托盘已启用：左键恢复窗口，右键可退出程序".to_owned(),
+                LogKind::Info,
+            );
+        }
         app
     }
 
@@ -770,19 +791,57 @@ impl CapsWriterGui {
     fn handle_window_lifecycle(&mut self, ctx: &egui::Context) {
         if self.initial_silent && !self.initial_silent_applied {
             self.initial_silent_applied = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            logger::info("initial silent start: window minimized");
+            self.send_to_background(ctx, "静默启动");
         }
 
-        if ctx.input(|input| input.viewport().close_requested())
-            && self.settings.close_to_background
-        {
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if window_state::should_hide_on_close(
+            close_requested,
+            self.settings.close_to_background,
+            self.exit_requested.load(Ordering::Acquire),
+        ) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            self.send_to_background(ctx, "关闭窗口");
+        }
+    }
+
+    fn handle_tray_commands(&mut self, ctx: &egui::Context) {
+        let commands = match &self.tray {
+            Some(tray) => tray.drain(),
+            None => return,
+        };
+
+        for command in commands {
+            match command {
+                TrayCommand::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    logger::info("window restored from system tray");
+                }
+                TrayCommand::Quit => {
+                    self.exit_requested.store(true, Ordering::Release);
+                    logger::info("application exit requested from system tray");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    fn send_to_background(&mut self, ctx: &egui::Context, reason: &str) {
+        if self.tray.is_some() {
+            apply_window_action(ctx, window_state::background_action());
             self.push_log(
                 "GUI",
-                "已最小化到后台，识别服务继续运行".to_owned(),
+                format!("{reason}：已隐藏到系统托盘，识别服务继续运行"),
                 LogKind::Info,
+            );
+        } else {
+            apply_window_action(ctx, window_state::WindowAction::Minimize);
+            self.push_log(
+                "GUI",
+                format!("{reason}：系统托盘不可用，已改为普通最小化"),
+                LogKind::Error,
             );
         }
     }
@@ -1214,7 +1273,7 @@ impl CapsWriterGui {
                     .changed();
                 ui.end_row();
 
-                ui.label("关闭程序时最小化到后台");
+                ui.label("关闭窗口时隐藏到系统托盘");
                 changed |= ui
                     .checkbox(&mut self.settings.close_to_background, "")
                     .changed();
@@ -1233,8 +1292,8 @@ impl CapsWriterGui {
         ui.add_space(14.0);
         ui.separator();
         ui.add_space(10.0);
-        if ui.button("立即最小化到后台").clicked() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        if ui.button("立即隐藏到系统托盘").clicked() {
+            self.send_to_background(ctx, "手动隐藏");
         }
         if ui.button("保存并刷新开机自启").clicked() {
             self.apply_gui_settings();
@@ -1370,6 +1429,7 @@ impl eframe::App for CapsWriterGui {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+        self.handle_tray_commands(ctx);
         self.handle_window_lifecycle(ctx);
         self.handle_dropped_files(ctx);
         self.update_shortcut_capture();
@@ -1614,6 +1674,17 @@ fn ui_server_config(ui: &mut egui::Ui, config: &mut ServerUiConfig) -> bool {
 fn nav_tab(ui: &mut egui::Ui, target: &mut Tab, value: Tab, text: &str) {
     if ui.selectable_label(*target == value, text).clicked() {
         *target = value;
+    }
+}
+
+fn apply_window_action(ctx: &egui::Context, action: window_state::WindowAction) {
+    match action {
+        window_state::WindowAction::Minimize => {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        window_state::WindowAction::Hide => {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
     }
 }
 

@@ -9,7 +9,9 @@ mod overlay;
 mod process;
 mod settings;
 mod theme;
+mod tray;
 mod util;
+mod window_state;
 
 use app::{CapsWriterGui, CliOptions};
 use eframe::egui;
